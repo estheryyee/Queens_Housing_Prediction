@@ -1,0 +1,477 @@
+---
+title: "Lab 5 MATH 342W"
+author: "Esther Yee"
+output: pdf_document
+date: "11:59PM March 16"
+---
+
+Load up the diamonds data
+
+```{r}
+pacman::p_load(ggplot2, skimr)
+diamonds = ggplot2::diamonds[1: 1000, ]
+```
+
+Consider the regression of price on color. Construct the design matrix with an intercept, X1 using `model.matrix` and its corresponding hat matrix H1.
+
+```{r}
+X1 = model.matrix(price ~ color, data = diamonds)
+H1 = X1 %*% solve(t(X1) %*% X1) %*% t(X1)
+```
+
+Now construct the design matrix without the intercept, X2 using `model.matrix` and its corresponding hat matrix H2.
+
+```{r}
+X2 = model.matrix(price ~ 0 + color, data = diamonds) #drops the intercept, dropping a feature
+H2 = X2 %*% solve(t(X2) %*% X2) %*% t(X2)
+```
+
+Verify the hat matrix constructed from this design matrix is the same as the hat matrix constructed from the design matrix with the intercept. (Fact: orthogonal projection matrices are unique).
+
+```{r}
+pacman:: p_load(testthat)
+expect_equal(H1, H2)
+```
+
+Write a function spec'd as follows:
+
+```{r}
+#' Orthogonal Projection
+#'
+#' Projects vector a onto v.
+#'
+#' @param a   the vector to project
+#' @param v   the vector projected onto
+#'
+#' @returns   a list of two vectors, the orthogonal projection parallel to v named a_parallel, 
+#'            and the orthogonal error orthogonal to v called a_perpendicular
+orthogonal_projection = function(a, v){
+  a_parallel = (sum(v * a) / sum(v^2)) * v
+  list(a_parallel = a_parallel, a_perpendicular = a - a_parallel)
+}
+```
+
+Provide predictions for each of these computations and then run them to make sure you're correct.
+
+```{r}
+orthogonal_projection(c(1,2,3,4), c(1,2,3,4))
+#prediction: itself
+orthogonal_projection(c(1, 2, 3, 4), c(0, 2, 0, -1))
+#prediction: parallel is 0, perp is itself
+result = orthogonal_projection(c(2, 6, 7, 3), c(1, 3, 5, 7))
+t(result$a_parallel) %*% result$a_perpendicular
+#prediction: Would be zero
+result$a_parallel + result$a_perpendicular
+#prediction: (2, 6, 7, 3)
+result$a_parallel / c(1, 3, 5, 7)
+#prediction: scalar multiple
+```
+
+Using the Boston housing data and create a design matrix X for all features and vector y for the responses.
+
+```{r}
+y = MASS::Boston$medv
+X = cbind(1, as.matrix(MASS::Boston[, 1 : 13]))
+```
+
+Find the OLS solution for X being used as the design matrix.
+
+```{r}
+b = solve(t(X) %*% X) %*% t(X) %*% y
+yhat = X %*% b
+```
+
+
+Using your function `orthogonal_projection`, orthogonally project onto the column space of X by projecting y on each column of X individually and adding up the projections and call the sum `yhat_naive`.
+
+```{r}
+yhat_naive = rep(0, length(yhat))
+for (j in 1 : ncol(X)) {
+  yhat_naive = yhat_naive + orthogonal_projection(y, X[, j])$a_parallel
+}
+```
+
+How much double counting occurred? Measure the magnitude relative to the true LS orthogonal projection.
+
+```{r}
+#1 = not an orthogonal projection
+sqrt(sum(yhat_naive^2)) / sqrt(sum(yhat^2))
+```
+
+Is this ratio expected? Why or why not?
+
+Yes, this ratio (>1) is expected because of the double-counting.
+
+Convert X into V where V has the same column space as X but has orthogonal columns. You can use the function `orthogonal_projection`. This is the Gram-Schmidt orthogonalization algorithm (part A).
+
+```{r}
+V = matrix(NA, nrow = nrow(X), ncol = ncol(X))
+V[, 1] = X[, 1]
+for (j in 2 : ncol(X)){
+  V[, j] = X[, j]
+  for (k in 1 : (j - 1)) {
+     V[, j] = V[, j] - orthogonal_projection(X[, j], V[, k])$a_parallel
+  }
+}
+```
+
+Convert V into Q whose columns are the same except normalized. This is the Gram-Schmidt orthogonalization algorithm (part B).
+
+```{r}
+Q = matrix(NA, nrow = nrow(X), ncol = ncol(X))
+for(j in 1 : ncol(X)){
+  Q[, j] = V[, j] / sqrt(sum(V[, j]^2))
+}
+rm(V)
+```
+
+Verify that Q^T Q = I_{p+1} i.e. Q is an orthonormal matrix.
+
+```{r}
+expect_equal(t(Q) %*% Q, diag(ncol(X)))
+```
+
+Is your Q the same as what results from R's built-in QR-decomposition function?
+
+```{r}
+qr_obj = qr(X)
+Q_from_r = qr.Q(qr_obj)
+expect_equal(Q_from_r, Q)
+```
+ 
+Is this expected? Why did this happen?
+
+Yes, this was expected because Q was not orthogonal. 
+
+Project the y vector onto each column of the Q matrix and test if the sum of these projections is the same as yhat.
+
+```{r}
+expect_equal(as.numeric(yhat), as.numeric(Q %*% t(Q) %*% y))
+```
+
+Find the OLS estimates b_Q if Q is used as the design matrix and compare to b, the estimates from the original design matrix X. 
+
+```{r}
+b_Q = t(Q) %*% y
+cbind(b, b_Q)
+```
+
+Are b and b_Q the same? Why or why not?
+
+No, b and b_Q aren't the same because b is the weights/coefficients of X. b_Q are the weights of Q, the orthonormalized matrix.
+
+Ensure that the predicted values are the same for both linear models: the one created with X as its design matrix and the one created with Q as its design matrix.
+
+```{r}
+#skipped, duplicate question
+```
+
+
+Clear the workspace and load the boston housing data and extract X and y. The dimensions are n = 506 and p = 13. Create a matrix that is (p + 1) x (p + 1) full of NA's. Label the columns the same columns as X. Do not label the rows. For the first row, find the OLS estimate of the y regressed on the first column only and put that in the first entry. For the second row, find the OLS estimates of the y regressed on the first and second columns of X only and put them in the first and second entries. For the third row, find the OLS estimates of the y regressed on the first, second and third columns of X only and put them in the first, second and third entries, etc. For the last row, fill it with the full OLS estimates.
+
+```{r}
+rm(list = ls())
+X = as.matrix(cbind(1, MASS::Boston[, 1:13]))
+y = MASS::Boston$medv
+
+p_plus_one = 14
+
+results = matrix(NA, nrow = p_plus_one, ncol = p_plus_one)
+
+for(j in 1:p_plus_one){
+  X_j = X[, 1:j]
+  results[j,1:j] = solve(t(X_j) %*% X_j) %*% t(X_j) %*% y
+}
+results
+```
+
+Why are the estimates changing from row to row as you add in more predictors?
+
+The more predictors we add, the yhat gets updated to redistribute the variance. 
+
+Create a vector of length p+1 and compute the R^2 values for each of the above models. 
+
+```{r}
+n = nrow(X)
+results = array(NA, p_plus_one)
+SST = (n - 1) * var(y)
+
+for(j in 1 : p_plus_one){
+  X_j = as.matrix(X[, 1 : j, drop = FALSE])
+  e = (diag(506) - X_j %*% solve(t(X_j) %*% X_j) %*% t(X_j)) %*% y
+  results[j] = 1 - sum(e^2) / SST
+}
+results
+```
+
+Is R^2 monotonically increasing? Why?
+
+With adding more predictors we increase RMSE, leading to R^2 increase. 
+
+Create a 2x2 matrix with the first column 1's and the next column iid normal realizations. Find the absolute value of the angle (in degrees, not radians) between the two columns in absolute difference from 90 degrees.
+
+```{r}
+X = cbind(1, rnorm(2))
+
+acos(sum(X[, 1] * X[, 2])) / sqrt(sum(X[, 1]^2) * sqrt(sum(X[, 2]^2))) * 180 / pi
+
+#NAN will be produced if out of range [-1, 1]
+
+```
+
+Repeat this exercise `Nsim = 1e6` times and report the average absolute angle.
+
+```{r}
+Nsim = 1e6
+abs_angles = array(NA, Nsim)
+
+for (nsim in 1 : Nsim) {
+  X = cbind(1, rnorm(2))
+  abs_angles[nsim] = acos(sum(X[, 1] * X[, 2]) / (sqrt(sum(X[, 1]^2)) * sqrt(sum(X[, 2]^2)))) * 180 / pi
+}
+
+mean(abs_angles)
+
+#NAN will be produced if out of range [-1, 1]
+```
+
+Create a n x 2 matrix with the first column 1's and the next column iid normal realizations. Find the absolute value of the angle (in degrees, not radians) between the two columns. For n = 10, 50, 100, 200, 500, 1000, report the average absolute angle over `Nsim = 1e5` simulations.
+
+```{r}
+X = cbind(1, rnorm(2))
+Nsim = 1e5
+n = cbind(10, 50, 100, 200, 500, 1000)
+for (n in 1 : length(n)){
+  
+  abs_angles = array(n, Nsim)
+  
+  for (nsim in 1 : Nsim) {
+    X = cbind(1, rnorm(2))
+    abs_angles[nsim] = acos(sum(X[, 1] * X[, 2]) / (sqrt(sum(X[, 1]^2)) * sqrt(sum(X[, 2]^2)))) * 180 / pi
+  }
+print(mean(abs_angles))
+}
+
+```
+
+What is this absolute angle difference from 90 degrees converging to? Why does this make sense?
+
+Yes, as n increases the absolute angle converges to 90 degrees which is converging to 0. 
+
+Create a vector y by simulating n = 100 standard iid normals. Create a matrix of size 100 x 2 and populate the first column by all ones (for the intercept) and the second column by 100 standard iid normals. Find the R^2 of an OLS regression of `y ~ X`. Use matrix algebra.
+
+```{r}
+n = nrow(X)
+y = rnorm(100)
+X = cbind(1, rnorm(100))
+SST = sum((y - mean(y))^2)
+e = (diag(n) - X %*% solve(t(X) %*% X) %*% t(X)) %*% y
+SSE = sum(e^2)
+Rsq = 1 - SSE / SST
+```
+
+Write a for loop to each time bind a new column of 100 standard iid normals to the matrix X and find the R^2 each time until the number of columns p+1 = n = 100. Create a vector to save all R^2's. What happened??
+
+```{r}
+Rsqs = array(n)
+
+for(j in 1 : (n - 2)) {
+  X = cbind(X, rnorm(100))
+  SST = sum((y - mean(y))^2)
+  e = (diag(n) - X %*% solve(t(X) %*% X) %*% t(X)) %*% y
+  SSE = sum(e^2)
+  Rsqs[j] = 1 - SSE / SST
+}
+Rsqs
+```
+
+Test that the projection matrix onto this X is the same as I_n. You may have to vectorize the matrices in the `expect_equal` function for the test to work.
+
+```{r}
+pacman::p_load(testthat)
+x = X %*% solve(t(X) %*% X) %*% t(X)
+expect_equal(as.vector(x), as.vector(diag(n)))
+```
+
+Add one final column to X to bring the number of columns to 101. Then try to compute R^2. What happens? 
+
+```{r}
+X = cbind(X, rnorm(100))
+SST = sum((y - mean(y))^2)
+e = (diag(n) - X %*% solve(t(X) %*% X) %*% t(X)) %*% y
+SSE = sum(e^2)
+1 - SSE / SST
+#error intended
+```
+
+Why does this make sense?
+
+The matrix is not full rank anymore!
+
+Split the Boston Housing Data into a training set and a test set where the training set is 80% of the observations. Do so at random.
+
+```{r}
+n = nrow(MASS :: Boston)
+set.seed(37)
+
+K = 5 # leave out one fifth
+n_test = round(n * 1 / K)
+n_train = n - n_test
+idx_train = sample(1 : n, n_train)
+idx_test = setdiff(1 : n, idx_train)
+boston_train = MASS :: Boston[idx_train, ]
+boston_test = MASS :: Boston[idx_test, ] #1/5 in train, 4/5 in test
+```
+
+Fit an OLS model. Find the s_e in sample and out of sample. Which one is greater? Note: we are now using s_e and not RMSE since RMSE has the n-(p + 1) in the denominator not n-1 which attempts to de-bias the error estimate by inflating the estimate when overfitting in high p. Again, we're just using `sd(e)`, the sample standard deviation of the residuals.
+
+```{r}
+mod = lm(medv ~ ., data = boston_train)
+sd(mod$residuals)
+yhat = predict(mod, boston_test)
+sd(boston_test$medv - yhat)
+```
+
+Do these two exercises `Nsim = 1000` times and find the average difference between s_e and ooss_e. 
+
+```{r}
+Nsim = 1000
+difference = array(NA, Nsim)
+
+for(i in 1 : Nsim) {
+  idx_train = sample(1:n, n_train)
+  idx_test = setdiff(1:n, idx_train)
+  
+  boston_train = MASS::Boston[idx_train, ]
+  boston_test = MASS::Boston[idx_test, ]
+  
+  mod = lm(medv ~ ., data = boston_train)
+  se_in = sd(mod$residuals)
+  yhat = predict(mod, newdata = boston_test)
+  se_out = sd(boston_test$medv - yhat)
+  
+  difference[i] = se_out - se_in
+}
+
+mean(difference)
+```
+
+We'll now add random junk to the data so that `p_plus_one = n_train` and create a new data matrix `X_with_junk.`
+
+```{r}
+p_plus_one = 14
+X = cbind(boston_train[, 1 : 13])
+X_with_junk = cbind(X, matrix(rnorm(n_train * (n_train - p_plus_one)), nrow = n_train))
+dim(X)
+dim(X_with_junk)
+```
+
+Repeat the exercise above measuring the average s_e and ooss_e but this time record these metrics by number of features used. That is, do it for the first column of `X_with_junk` (the intercept column), then do it for the first and second columns, then the first three columns, etc until you do it for all columns of `X_with_junk`. Save these in `s_e_by_p` and `ooss_e_by_p`.
+
+
+```{r}
+s_e_by_p = array(NA, n_train)
+ooss_e_by_p = array(NA, n_train)
+X_test_numeric = as.matrix(boston_test[, 1:13])
+
+for (j in (p_plus_one + 1) : ncol(X_with_junk)) {
+  X_train_j = as.matrix(X_with_junk[, 1 : j])
+  mod = lm(boston_train$medv ~ X_train_j)
+  s_e_by_p[j] = sd(mod$residuals)
+  
+  yhat = cbind(1, as.matrix(boston_test[, 1:13])) %*% mod$coefficients[1:p_plus_one]
+  ooss_e_by_p[j] = sd(boston_test$medv - yhat)
+}
+```
+
+You can graph them here:
+
+```{r}
+pacman::p_load(ggplot2)
+ggplot(
+  rbind(
+    data.frame(s_e = s_e_by_p, p = 1 : n_train, series = "in-sample"),
+    data.frame(s_e = ooss_e_by_p, p = 1 : n_train, series = "out-of-sample")
+  )) +
+  geom_line(aes(x = p, y = s_e, col = series))
+```
+ 
+Is this shape expected? Explain.
+
+Yes, the in-sample errors decrease with more predictors while the out of sample increases because of overfitting. 
+
+
+Now repeat the exercise above except use 5-fold CV (K=5 cross validation) for each p. The code below will also plot the oos RMSE. This oos RMSE curve should be similar to the curve in the above problem, but now it will be more stable. 
+
+
+```{r}
+library(MASS)
+n = nrow(Boston)
+
+set.seed(37)
+p_plus_one  = 14
+n_train = p_plus_one 
+X_with_junk = matrix(rnorm(n * (n_train)), nrow = n)
+
+K = 5
+oos_e_by_p_k = matrix(NA, nrow = n_train, ncol = n)
+
+fold_id <- sample(rep(1:K, length.out = n))
+
+for (p in 1:n_train) {
+  for (k in 1:K) {
+    test_idx = which(fold_id == k)
+    train_idx = setdiff(1:n, test_idx)
+    
+    X_train_p = as.matrix(X_with_junk[train_idx, 1:p])
+    y_train = Boston$medv[train_idx]
+    
+    mod = lm(y_train ~ X_train_p)
+    
+    X_test_p  = as.matrix(X_with_junk[test_idx, 1:p])
+    y_test = Boston$medv[test_idx]
+    
+    
+    yhat_test = cbind(1, X_test_p) %*% coef(mod)
+    
+    
+    oos_e_by_p_k[p, test_idx] = y_test - yhat_test
+  }
+}
+s_e_by_p = apply(oos_e_by_p_k, 1, sd)
+
+library(ggplot2)
+ggplot(
+  data.frame(
+    s_e = apply(oos_e_by_p_k, 1, sd, na.rm = TRUE),
+    p   = 1:n_train
+  ),
+  aes(x = p, y = s_e)
+) +
+  geom_line() +
+  labs(x = "Number of Predictors (p)", y = "Std Dev of OOS Residuals")
+
+```
+
+Even though the concept of confidence intervals (CIs) will not be on the midterm, construct 95% CIs for each of the oosRMSE measurements by number of features, p. A CI is a real-number interval with a lower bound and upper bound. The formula for the CI is [s_e - 2 * s_s_e, s_e + 2 * s_s_e].
+
+
+```{r}
+s_e_by_p = apply(oos_e_by_p_k, 1, function(resids) sqrt(mean(resids^2))) 
+
+n_obs = nrow(Boston) 
+
+s_s_e_by_p = s_e_by_p / sqrt(n_obs)
+
+ci_lower = s_e_by_p - 2 * s_s_e_by_p
+ci_upper = s_e_by_p + 2 * s_s_e_by_p
+
+df_ci = data.frame(
+  p        = 1:n_train,  # e.g., 1..14 if p=14
+  s_e      = s_e_by_p,
+  ci_lower = ci_lower,
+  ci_upper = ci_upper
+)
+
+head(df_ci)
+```
