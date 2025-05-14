@@ -12,7 +12,8 @@ Load the adult dataset and impute the missing data using the `missForest` packag
 ```{r}
 pacman::p_load_gh("coatless/ucidata")
 data(adult)
-n = nrow(adult)
+n = nrow(adult)y
+y
 #adult = na.omit(adult)
 
 
