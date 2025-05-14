@@ -1,6 +1,6 @@
 ---
 title: "Lab 11"
-author: "Your Name Here"
+author: "Esther Yee"
 output: pdf_document
 ---
 
