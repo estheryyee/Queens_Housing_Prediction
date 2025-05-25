@@ -1,0 +1,873 @@
+---
+title: "Predicting Apartment Prices in Queens, NY: Markdown"
+author: "Esther Yee"
+output: html_document
+date: "2025-05-21"
+---
+
+
+## 1. Introduction 
+
+This R Markdown file is the supplemental code to tmy final report writeup, Predicting Apartment Prices in Queens, NY
+
+
+## 2. Data Exploration
+
+To begin, we load the dataset provided from the documentation along with some convenient packages:
+
+```{r }
+rm(list = ls())
+pacman::p_load(data.table, YARF, missForest, tidyverse)
+housing_dt = fread("C:\\Users\\Public\\Public Datasets\\housing_data_2016_2017.csv")
+#fread from 343, loading in csv as data.table
+```
+
+Let's get view the dataset to get an idea of what we're looking at:
+
+```{r}
+#View(housing_dt)
+nrow(housing_dt)
+ncol(housing_dt)
+```
+
+
+## 2.2 Data Cleaning
+
+Let's remove some of the columns that aren't relevant to our model, specifically by creating a new sub-table with the dropped mturk columns.
+
+```{r}
+housing_col = c(
+  "approx_year_built", "cats_allowed", "common_charges", "community_district_num",
+  "coop_condo", "date_of_sale", "dining_room_type", "dogs_allowed", "fuel_type",
+  "full_address_or_zip_code", "garage_exists", "kitchen_type", "maintenance_cost",
+  "model_type", "num_bedrooms", "num_floors_in_building", "num_full_bathrooms",
+  "num_half_bathrooms", "num_total_rooms", "parking_charges", "pct_tax_deductibl",
+  "sale_price", "sq_footage", "total_taxes", "walk_score", "listing_price_to_nearest_1000"
+)
+
+housing_dt = housing_dt[, ..housing_col]
+```
+
+
+Let's see the unique values of each variable in our data set. 
+
+```{r}
+#lapply(housing_dt, unique) #run in console
+```
+
+
+Now let's remove the '$' from the fields related to money.
+
+```{r}
+dollar_signs_col = c("common_charges", "maintenance_cost", "parking_charges", "total_taxes", "sale_price", "listing_price_to_nearest_1000")
+
+housing_dt[, (dollar_signs_col) := lapply(.SD, function(x) as.numeric(gsub("[$,]", "", x))), .SDcols = dollar_signs_col] # Remove $ and convert to num
+```
+
+
+Let's handle the numeric data types, changing the int columns to num.
+
+```{r}
+int_to_num_col = c("approx_year_built", "num_bedrooms",
+                   "num_floors_in_building", "num_full_bathrooms", "sale_price",
+                   "num_half_bathrooms", "num_total_rooms", "pct_tax_deductibl", "sq_footage", "walk_score")
+
+housing_dt[, (int_to_num_col) := lapply(.SD, as.numeric), .SDcols = int_to_num_col]
+# Convert int to num
+```
+
+
+Let's combine common_charges and maintenance_cost since you have to pay one or the other.
+
+```{r}
+housing_dt[, monthly_fee := coalesce(common_charges, maintenance_cost)]
+housing_dt[, maintenance_cost := NULL] #drop col
+housing_dt[, common_charges := NULL] #drop col
+
+ncol(housing_dt)
+```
+
+
+Some of the features contain syntax error responses. Let's clean up some of this up while deciding whether we should collapse the response or not. 
+
+```{r}
+#fuel_type
+housing_dt[, .N, by = fuel_type]
+housing_dt[fuel_type == "none", fuel_type := NA] #Lump in 3 none into NA,
+housing_dt[fuel_type == "Other", fuel_type := "other"]
+housing_dt[, .N, by = fuel_type]
+
+#cats_allowed
+housing_dt[, .N, by = cats_allowed]
+housing_dt[cats_allowed == "y", cats_allowed := "yes"]
+housing_dt[, .N, by = cats_allowed]
+
+#dogs_allowed
+housing_dt[, .N, by = dogs_allowed]
+housing_dt[dogs_allowed == "yes89", dogs_allowed := "yes"]
+housing_dt[, .N, by = dogs_allowed]
+
+#coop_condo
+housing_dt[, .N, by = coop_condo]
+
+#dining_room_type
+housing_dt[, .N, by = dining_room_type]
+housing_dt[dining_room_type == "dining area", dining_room_type := "other"] #make dining area into other
+housing_dt[, .N, by = dining_room_type]
+
+#date_of_sale we will drop
+housing_dt[, date_of_sale := NULL] #drop col
+```
+
+
+For messier variables, let's do them in separate chunks:
+
+```{r}
+#kitchen_type
+housing_dt[, .N, by = kitchen_type]
+housing_dt[kitchen_type %in% c("Eat In", "Eat in", "eatin"), kitchen_type := "eat in"]
+housing_dt[kitchen_type %in% c("efficiency kitchene", "efficiency kitchen", "efficiemcy", "efficiency ktchen"), kitchen_type := "efficiency"]
+housing_dt[kitchen_type %in% c("Combo"), kitchen_type := "combo"]
+
+#kitchen_type has one entry as 1955, which I will consider as the year built
+housing_dt[kitchen_type == "1955"]
+housing_dt[kitchen_type == "1955", approx_year_built := 1955]
+housing_dt[kitchen_type == "1955", kitchen_type := NA]
+housing_dt[, .N, by = kitchen_type]
+```
+
+
+```{r}
+#community_district_num
+#would be too many for factorizing, let's limit to those that have over 20 
+freq = housing_dt[, .N, by = community_district_num]
+collasped_districts = freq[N > 20, community_district_num]
+
+housing_dt[, community_district_num := fcase(
+  community_district_num %in% collasped_districts, as.character(community_district_num),
+  default = "Other"
+)]
+
+housing_dt[, .N, by = community_district_num]
+```
+
+
+Let's combine garage_exists and parking_charges as parking_availability
+
+```{r}
+#garage_exists
+housing_dt[garage_exists %in% c("Yes", "Underground", "UG", "eys", "1"), garage_exists := "yes"] #Take 1 underground, 1 UG, 39 Yes, 1 eys, and 1 into yes
+
+housing_dt[, parking_availability := fifelse(garage_exists == "yes" | !is.na(parking_charges), "yes", "no")]
+
+#I'm going to assume NA means no
+housing_dt[is.na(parking_availability), parking_availability := "no"]
+
+housing_dt[, c("garage_exists", "parking_charges") := NULL]
+```
+
+
+model_type has over 800 unique values 
+
+```{r}
+#model_type, monster with tons of unique entries
+##housing_dt[, model_type := tolower(trimws(model_type))] #standardize to lowercase and removes spaces to the beginning and end of entries
+
+#use grep1 to find matching keywords to the entries. If true we will relabel them. 
+##housing_dt[grepl("studio", model_type), model_type := "studio"]
+##housing_dt[grepl("jr.? ?4|junior 4", model_type), model_type := "junior 4"]
+##housing_dt[grepl("1 ?br|1 bedroom|one bedroom|1 bedr.|1 ?bed|1 bdr", ##model_type), model_type := "1 bedroom"]
+##housing_dt[grepl("2 ?br|2 bedroom|two bedroom|2 ?bed|two bed|2 bdr", model_type), model_type := "2 bedroom"]
+##housing_dt[grepl("3 ?br|3 bedroom|three bedroom|3 ?bed|three ?bed|3 bdr", model_type), model_type := "3 bedroom"]
+##housing_dt[grepl("simplex", model_type), model_type := "single-level"]
+##housing_dt[grepl("duplex|triplex", model_type), model_type := "multi-level"]
+##housing_dt[grepl("garden", model_type), model_type := "garden"]
+##housing_dt[grepl("hi[- ]?rise|high rise", model_type), model_type := "high-rise"]
+##housing_dt[grepl("mid[- ]?rise", model_type), model_type := "mid-rise"]
+##housing_dt[grepl("low[- ]?rise", model_type), model_type := "low-rise"]
+##housing_dt[grepl("loft", model_type), model_type := "loft"]
+##housing_dt[grepl("condo", model_type), model_type := NA]
+
+
+##housing_dt[, .N, by = model_type]
+
+#We reduced from ~853 to ~500. Now to reduce it further, let's see the most common model types
+##model_counts = housing_dt[, .N, by = model_type][order(-N)]
+
+##housing_dt[model_type %in% c("condo", "co-op", "n/a", "unknown"), model_type := NA]
+##housing_dt[model_type == "townhouse", model_type := NA]
+#model_counts
+
+#Ultimately we decided to will drop this feature.  This feature is too messy and inconsistant.
+housing_dt[, model_type := NULL] #drop col
+
+```
+
+
+Let's try to parse out the zip codes from full_address_or_zip_code
+
+```{r}
+housing_dt[, .N, by = full_address_or_zip_code]
+
+#first remove all the commas in the full_address_or_zip_code
+housing_dt[, parsed_address := gsub(",", "", full_address_or_zip_code)]
+housing_dt$parsed_address
+
+#find only a string of numbers with 5 digits
+housing_dt[, zip_code := stringr::str_extract(parsed_address, "\\d{5}")]
+nrow(housing_dt)
+
+#find all the bad zips
+#View(housing_dt[is.na(zip_code), .(parsed_address, zip_code)])
+
+#looked back to the URLs to get the correct zip codes for the NA values
+housing_dt[is.na(zip_code) & grepl("Queens Village", parsed_address, ignore.case = TRUE), zip_code := "11429"]
+housing_dt[is.na(zip_code) & grepl("Bayside", parsed_address, ignore.case = TRUE), zip_code := "11360"]
+housing_dt[is.na(zip_code) & grepl("Elmhurst", parsed_address, ignore.case = TRUE), zip_code := "11369"]
+housing_dt[is.na(zip_code) & grepl("Forest Hills", parsed_address, ignore.case = TRUE), zip_code := "11375"]
+housing_dt[is.na(zip_code) & grepl("Jackson Heights", parsed_address, ignore.case = TRUE), zip_code := "11372"]
+housing_dt[is.na(zip_code) & grepl("Flushing", parsed_address, ignore.case = TRUE), zip_code := "11355"]
+housing_dt[is.na(zip_code) & parsed_address == "17-30", zip_code := "11360"]
+#View(housing_dt[is.na(zip_code), .(parsed_address, zip_code)])
+
+
+#only keep the rows with valid zip codes from documentation
+valid_zips = c(
+  11361, 11362, 11363, 11364,                                     # Northeast Queens
+  11354, 11355, 11356, 11357, 11358, 11359, 11360,                # North Queens
+  11365, 11366, 11367,                                            # Central Queens
+  11412, 11423, 11432, 11433, 11434, 11435, 11436,                # Jamaica
+  11101, 11102, 11103, 11104, 11105, 11106,                       # Northwest Queens
+  11374, 11375, 11379, 11385,                                     # West Central Queens
+  11004, 11005, 11411, 11413, 11422, 11426, 11427, 11428, 11429,  # Southeast
+  11414, 11415, 11416, 11417, 11418, 11419, 11420, 11421,         # Southwest
+  11368, 11369, 11370, 11372, 11373, 11377, 11378                 # West Queens
+)
+
+invalid_zips = housing_dt[is.na(zip_code) | !(zip_code %in% valid_zips), .(parsed_address, zip_code)]
+#View(invalid_zips)
+
+#list of invalid zips, where they read house number instead of zip
+housing_dt[zip_code %in% c("26910", "27010", "27110", "13627", "25175", "18915", "14433")]
+
+# Manually inputting correct zip
+housing_dt[zip_code == "26910", zip_code := "11005"]
+housing_dt[zip_code == "27010", zip_code := "11005"]
+housing_dt[zip_code == "27110", zip_code := "11005"]
+housing_dt[zip_code == "13627", zip_code := "11367"]
+housing_dt[zip_code == "25175", zip_code := "11365"]
+housing_dt[zip_code == "18915", zip_code := "11358"]
+housing_dt[zip_code == "14433", zip_code := "11367"]
+
+housing_dt = housing_dt[zip_code %in% valid_zips]
+housing_dt[is.na(zip_code), .(parsed_address, zip_code)]
+#View(housing_dt[is.na(zip_code), .(parsed_address, zip_code)])
+
+#drop full_address_or_zip_code and parsed_address 
+housing_dt[, full_address_or_zip_code := NULL] #drop col
+housing_dt[, parsed_address := NULL] #drop col
+nrow(housing_dt)
+
+#View(housing_dt)
+
+#Now we will collapse the zipcode by region, too many to have them be factors w/o collapsing them:
+housing_dt[, zip_code := fcase(
+  zip_code %in% c("11361", "11362", "11363", "11364"), "northeast_queens",
+  zip_code %in% c("11354", "11355", "11356", "11357", "11358", "11359", "11360"), "north_queens",
+  zip_code %in% c("11365", "11366", "11367"), "central_queens",
+  zip_code %in% c("11412", "11423", "11432", "11433", "11434", "11435", "11436"), "jamaica",
+  zip_code %in% c("11101", "11102", "11103", "11104", "11105", "11106"), "northwest_queens",
+  zip_code %in% c("11374", "11375", "11379", "11385"), "west_central_queens",
+  zip_code %in% c("11004", "11005", "11411", "11413", "11422", "11426", "11427", "11428", "11429"), "southeast_queens",
+  zip_code %in% c("11414", "11415", "11416", "11417", "11418", "11419", "11420", "11421"), "southwest_queens",
+  zip_code %in% c("11368", "11369", "11370", "11372", "11373", "11377", "11378"), "west_queens",
+  default = "other"
+)]
+```
+
+
+
+## 2.3 Data Summaries and Outlier correction
+
+We will use skimr to see all the summaries for our features
+```{r}
+pacman::p_load(skimr)
+
+skim(housing_dt[, sapply(housing_dt, is.numeric), with = FALSE])
+
+skim(housing_dt[, sapply(housing_dt, function(x) is.factor(x) || is.character(x)), with = FALSE])
+```
+
+
+This is important because we have some outliers to consider.
+
+```{r}
+#building built in 1893 is actually built in 1983, based on url search
+housing_dt[approx_year_built == 1893, approx_year_built := 1983]
+
+#num total rooms cannot be less than 0:
+housing_dt[num_total_rooms == 0]
+housing_dt[num_total_rooms == 0, num_total_rooms := NA]
+
+#sq_footage being 100 or less, no URL so set to NA:
+housing_dt[sq_footage  == 100]
+housing_dt[sq_footage == 100, sq_footage := NA]
+
+#total_tax being 11? Not entirely sure, will keep for now.
+housing_dt[total_taxes == 11]
+
+```
+
+
+
+## 2.3.2 Missing-ness
+
+After correcting our outliers, let's take a look at missing-ness again:
+
+```{r}
+#For features with missing data, let's graph percentage of missing.
+ggplot(data = data.table(variable = names(housing_dt),
+    percent_missing = sapply(housing_dt, function(x) mean(is.na(x))) * 100
+  )[percent_missing > 0],
+  aes(x = reorder(variable, percent_missing), y = percent_missing)
+) +
+  geom_col(fill = "darkgrey") +
+  coord_flip() +
+  labs(x = "feature", y = "% missing") 
+```
+
+
+We have a ton of missing-ness for some of these features, let's investigate these starting with num_half_bathrooms. 
+
+```{r}
+#num_half_bathrooms
+
+housing_dt[, has_half_bath := as.integer(!is.na(num_half_bathrooms))]
+
+housing_dt[, .(
+  mean_price = mean(sale_price, na.rm = TRUE),
+  median_price = median(sale_price, na.rm = TRUE),
+  count = .N
+), by = has_half_bath]
+
+
+
+#I'm going to justify changing the NA's to zero (NMAR), since when we compare the means of sales price for reported no half_baths and reported half_baths there's an obvious difference.  Also the reported no half_baths are closer to the mean sales price.  
+
+housing_dt[is.na(num_half_bathrooms), num_half_bathrooms := 0]
+sum(is.na(housing_dt$num_half_bathrooms))
+housing_dt[, has_half_bath := NULL]
+```
+
+
+A look at pct_tax_deductibl:
+
+```{r}
+#pct_tax_deductibl
+#a quick google search mentions that this mainly applies to coops, so I will assume that all the NA's for condos are 0. 
+housing_dt[coop_condo == "condo" & is.na(pct_tax_deductibl), pct_tax_deductibl := 0]
+
+#still a high number, but did reduce more than half the missing-ness
+sum(is.na(housing_dt$pct_tax_deductibl))
+
+#after running the regression tree and getting this as the number one predictor of sales_price I realized I should have dropped this feature, since it's only partially defined for coops and would be missleading to make condo's 0. 
+housing_dt[, pct_tax_deductibl := NULL]
+
+```
+
+
+For the rest of the numeric values I will chalk them up to NMAR, and will impute them.  An updated summary of % missing:
+
+```{r}
+ggplot(
+  data = data.table(
+    variable = names(housing_dt),
+    percent_missing = sapply(housing_dt, function(x) mean(is.na(x))) * 100
+  )[percent_missing > 0],
+  aes(x = reorder(variable, percent_missing), y = percent_missing)
+) +
+  geom_col(fill = "darkgrey") +
+  coord_flip() +
+  labs(x = "feature", y = "% missing")
+```
+
+
+As we saw above, we have a lot missing from sales_price.  Let's look at the percentage missing from the data with sales_price to see which features are most affected by being imputed from imputed sales_price.  
+
+```{r}
+housing_with_price = housing_dt[!is.na(sale_price)]
+
+# Step 2: Calculate percent missing for each column
+missing_summary = data.table(
+  variable = names(housing_with_price),
+  percent_missing = sapply(housing_with_price, function(col) mean(is.na(col)) * 100)
+)
+
+# Step 3: Filter to only those with > 0% missing
+missing_summary = missing_summary[percent_missing > 0]
+
+# Step 4: Plot
+ggplot(missing_summary, aes(x = reorder(variable, percent_missing), y = percent_missing)) +
+  geom_col(fill = "darkgrey") +
+  coord_flip() +
+  labs(
+    x = "Feature",
+    y = "% missing (among rows with sale_price)"
+  )
+```
+
+
+We now know that the entire column of feature listing_price_to_nearest_1000 will be completed made form imputed sales_price.  We should consider dropping this feature after imputing, along with total_taxes. We will keep it for imputing since it can inform us for some of our other features, but let's keep track of which ones to drop. 
+
+```{r}
+#listing_price_to_nearest_1000 
+#total_taxes
+```
+
+
+
+# 2.3.2 Imputation
+
+
+Before imputing we have to take account to our y_test, we don't want the responses to influence the populating missing entries for X.
+
+```{r}
+idx_observed = which(!is.na(housing_dt$sale_price))  # should be 528 rows
+n = length(idx_observed)
+
+#test split, k = 5
+set.seed(1)
+test_idx = sample(idx_observed, size = round(n / 5))
+train_idx = setdiff(idx_observed, test_idx)
+
+#keep y_test hidden from imputation
+y_test = housing_dt$sale_price[test_idx]
+housing_dt[test_idx, sale_price := NA]
+```
+
+
+Let's make sure all our categorical variables are factors within our dataset
+
+```{r}
+housing_dt[, cats_allowed := as.factor(cats_allowed)]
+housing_dt[, community_district_num := as.factor(community_district_num)]
+housing_dt[, coop_condo := as.factor(coop_condo)]
+housing_dt[, dining_room_type := as.factor(dining_room_type)]
+housing_dt[, dogs_allowed := as.factor(dogs_allowed)]
+housing_dt[, fuel_type := as.factor(fuel_type)]
+housing_dt[, kitchen_type := as.factor(kitchen_type)]
+housing_dt[, parking_availability := as.factor(parking_availability)]
+housing_dt[, zip_code := as.factor(zip_code)]
+```
+
+
+Let's make an M matrix that can inform us about some of the missing-ness in our data set. We will combine M to our dataset after we impute.
+
+```{r}
+M = apply(is.na(housing_dt), 2, as.numeric) # HW lab10
+colnames(M) = paste("is_missing_", colnames(housing_dt), sep = "")
+M = M[, colSums(M) > 0]
+M = as.data.table(M)
+```
+
+
+Now let's impute!
+
+```{r}
+set.seed(1)
+imp_result = missForest(housing_dt)
+housing_dt_imp = as.data.table(imp_result$ximp)
+```
+
+
+Let's take a look at missing-ness from our dataset now:
+
+```{r}
+colSums(is.na(housing_dt_imp))
+```
+
+
+Some of our columns have decimals.  Let's round up for features that should be integers and follow regular rounding conventions for the others. 
+
+```{r}
+#Rounding up for whole number features
+ceil_cols = c("num_bedrooms", "num_floors_in_building", 
+              "num_full_bathrooms", "num_half_bathrooms", 
+              "num_total_rooms", "walk_score", "approx_year_built")
+
+housing_dt_imp[, (ceil_cols) := lapply(.SD, ceiling), .SDcols = ceil_cols]
+
+round_cols_whole = c("sale_price", "sq_footage", "monthly_fee")
+round_cols_percent = c("pct_tax_deductibl")
+
+#Round money and percentage normally
+housing_dt_imp[, (round_cols_whole) := lapply(.SD, round), .SDcols = round_cols_whole]
+```
+
+
+And re-factor the housing_dt_imp:
+
+```{r}
+housing_dt_imp[, cats_allowed := as.factor(cats_allowed)]
+housing_dt_imp[, community_district_num := as.factor(community_district_num)]
+housing_dt_imp[, coop_condo := as.factor(coop_condo)]
+housing_dt_imp[, dining_room_type := as.factor(dining_room_type)]
+housing_dt_imp[, dogs_allowed := as.factor(dogs_allowed)]
+housing_dt_imp[, fuel_type := as.factor(fuel_type)]
+housing_dt_imp[, kitchen_type := as.factor(kitchen_type)]
+housing_dt_imp[, parking_availability := as.factor(parking_availability)]
+housing_dt_imp[, zip_code := as.factor(zip_code)]
+```
+
+
+Let's combine M to our dataset, drop the columns related columns we listed before, and restore y_test
+
+```{r}
+#combining M
+housing_dt_imp = cbind(housing_dt_imp, M)
+
+#drop listing_price_to_nearest_1000 and total_taxes
+housing_dt_imp[, c("listing_price_to_nearest_1000", "is_missing_listing_price_to_nearest_1000", "total_taxes", "is_missing_total_taxes") := NULL]
+
+#restoring y_test
+housing_dt_imp[test_idx, sale_price := y_test]
+```
+
+
+
+## 3. Completed Dataset for Modeling
+
+We now have our final dataset, let's create a train, select, and test ready to run models on.
+
+```{r}
+pacman::p_load(testthat) #class lab16
+
+master_train_idx = setdiff(idx_observed, test_idx)
+set.seed(1)
+select_idx = sample(master_train_idx, size = round(length(idx_observed) / 5))
+train_idx = setdiff(master_train_idx, select_idx)
+
+expect_equal(sort(c(train_idx, select_idx, test_idx)), sort(idx_observed))  # optional check
+
+# Subset final features
+X = housing_dt_imp[idx_observed, !"sale_price", with = FALSE]
+y = housing_dt_imp[idx_observed, sale_price]
+
+X_train = X[train_idx]
+y_train = y[train_idx]
+X_select = X[select_idx]
+y_select = y[select_idx]
+X_test = X[which(idx_observed %in% test_idx)]  # safer than numeric index
+y_test = y[which(idx_observed %in% test_idx)]
+
+```
+
+
+# 3.1 Regression Tree 
+
+
+Let's fit a regression tree using YARF!
+
+```{r}
+tree_mod = YARFCART(X_train, y_train, calculate_oob_error = FALSE)
+illustrate_trees(tree_mod, max_depth = 6, font_size = 9, open_file = TRUE,
+                 title = "yarf_regression_tree", file_format = "png")
+```
+
+
+Now let's find the in-sample errors: 
+
+```{r}
+y_hat_train = predict(tree_mod, X_train)
+e = y_train - y_hat_train
+
+rmse_train_tree = sqrt(mean(e^2))
+cat("RMSE:", round(rmse_train_tree, 2), "\n")
+
+rsq_train_tree = 1 - var(e) / var(y_train)
+cat("R-squared:", round(rsq_train_tree, 4), "\n")
+```
+
+
+Let's use X_select to find the best node size for our model. 
+
+```{r}
+#different nodes sizes for each run
+nodesize_grid = c(5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100)
+select_rsq = numeric(length(nodesize_grid))
+
+
+for (i in seq_along(nodesize_grid)) {
+  mod = YARFCART(as.data.frame(X_train), y_train, nodesize = nodesize_grid[i], calculate_oob_error = FALSE)
+  yhat_select = predict(mod, X_select)
+  e_select = y_select - yhat_select
+  select_rsq[i] = 1 - var(e_select) / var(y_select)
+}
+results = data.table(nodesize = nodesize_grid, select_rsq = select_rsq)
+results
+#20 is the best size, highest r^2
+```
+
+
+Let's plot the r-squared for the various node sizes.
+
+```{r}
+ggplot(results, aes(x = nodesize, y = select_rsq)) +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  labs(
+    x = "nodesize",
+    y = "R-squared"
+  )
+```
+
+
+Let's re-train X_train with our new hyperparameter we found and get oos error. 
+
+```{r}
+final_tree = YARFCART(as.data.frame(X_train), y_train, nodesize = 20)
+
+y_hat_test = predict(final_tree, X_test)
+e_test = y_test - y_hat_test
+
+rmse_test_tree = sqrt(mean(e_test^2))
+rsq_test_tree = 1 - var(e_test) / var(y_test)
+
+cat("Test RMSE:", round(rmse_test_tree, 2), "\n")
+cat("Test R-squared:", round(rsq_test_tree, 4), "\n")
+
+#Significant drop in our performance
+```
+
+
+# 3.2 Linear Modeling (Vanilla OLS)
+
+
+Let's begin to featurize some of our variables that can be represented as binary. 
+
+```{r}
+X_binary = copy(X)
+
+X_binary[, cats_allowed := as.integer(cats_allowed == "yes")]
+X_binary[, dogs_allowed := as.integer(dogs_allowed == "yes")]
+X_binary[, parking_availability := as.integer(parking_availability == "yes")]
+X_binary[, is_coop := as.integer(coop_condo == "co-op")]
+X_binary[, coop_condo := NULL]
+
+
+#View(X_binary)
+
+X_train_binary = X_binary[train_idx]
+y_train_binary = y[train_idx]
+
+X_select_binary = X_binary[select_idx]
+y_select_binary = y[select_idx]
+
+X_test_binary = X_binary[which(idx_observed %in% test_idx)]
+y_test_binary = y[which(idx_observed %in% test_idx)]
+```
+
+
+Now run let's run the regression.
+
+```{r}
+#Ran into an error with predict set with colinearities, must used reduced train in order to use reduced test
+X_train_binary_reduced = X_train_binary[, !grepl("^is_missing_", names(X_train_binary)), with = FALSE]
+
+ols_mod = lm(sale_price ~ ., data = cbind(X_train_binary_reduced, sale_price = y_train_binary))
+
+summary(ols_mod)
+```
+
+
+Out of curiosity I tested to see if removing our M matrix makes a difference.
+
+```{r}
+#X_train_reduced = X_train_binary[, !grepl("^is_missing_", names(X_train_binary)), with = FALSE]
+#ols_mod_reduced = lm(sale_price ~ ., data = cbind(X_train_reduced, sale_price = y_train_binary))
+#summary(ols_mod_reduced)
+#does a hair worse, to be expected with the drop in number of parameters
+```
+
+
+Let's let look at the errors for in-sample. 
+
+```{r}
+rmse_train_ols = sqrt(mean(residuals(ols_mod)^2))
+rsq_train_ols = summary(ols_mod)$r.squared
+
+cat("OLS Train RMSE:", round(rmse_train_ols, 2), "\n")
+cat("OLS Train R²:", round(rsq_train_ols, 4), "\n")
+```
+
+
+Let's predict on the test set
+
+```{r}
+#y_hat_test_ols = predict(ols_mod, newdata = X_test_binary)
+#We're have issues with near-colinearlity with the M matrix.  Let's drop the M matrix. We must drop this from our training as well in order to predict.
+X_test_binary_reduced = X_test_binary[, !grepl("^is_missing_", names(X_test_binary)), with = FALSE]
+
+#predict
+y_hat_test_ols = predict(ols_mod, newdata = X_test_binary_reduced)
+```
+
+
+And calculate the performance metrics. 
+
+```{r}
+e_test = y_test - y_hat_test_ols
+
+rmse_test_ols = sqrt(mean(e_test^2))
+rsq_test_ols = 1 - var(e_test) / var(y_test)
+
+cat("OLS Test RMSE:", round(rmse_test_ols, 2), "\n")
+cat("OLS Test R²:", round(rsq_test_ols, 4), "\n")
+```
+
+
+
+## 3.3 Random Forests
+
+
+Let's run a random forest model:
+
+```{r}
+set.seed(1)
+num_trees = 1000
+
+mod_bag = YARFBAG(X = X_train, y = y_train, num_trees = num_trees, seed = 1
+)
+mod_bag
+
+mod_rf = YARF(X = X_train, y = y_train, num_trees = num_trees, seed = 1, bootstrap_indices = mod_bag$bootstrap_indices
+)
+mod_rf
+
+# pacman::p_load(randomForest)
+# mod_rf = randomForest(X, y, num_trees = num_trees)
+# mod_rf
+
+cat("gain: ", (mod_bag$rmse_oob - mod_rf$rmse_oob) / mod_bag$rmse_oob * 100, "%\n")
+```
+
+
+The performance metrics for in-sample and oob:
+
+```{r}
+y_hat_train_rf = predict(mod_rf, new_data = X_train)
+e_train_rf = y_train - y_hat_train_rf
+
+rmse_train_rf = sqrt(mean(e_train_rf^2))
+rsq_train_rf = 1 - var(e_train_rf) / var(y_train)
+
+# Print results
+cat("Random Forest In-Sample RMSE:", round(rmse_train_rf, 2), "\n")
+cat("Random Forest In-Sample R²:", round(rsq_train_rf, 4), "\n")
+cat("Random Forest OOB RMSE:", round(mod_rf$rmse_oob, 2), "\n")
+```
+
+
+Let's try seeing what mtry would work the best for our model.
+
+```{r}
+mtry_grid = c(5, 10, 20, 30, 40, 50)
+results = data.table(mtry = mtry_grid, rsq = NA_real_)
+
+for (i in seq_along(mtry_grid)) {
+  cat("Fitting mtry =", mtry_grid[i], "\n")
+  
+  mod = YARF(X = as.data.frame(X_train), y = y_train, num_trees = 500, seed = 1984,
+    mtry = mtry_grid[i]
+  )
+  
+  yhat = predict(mod, new_data = as.data.frame(X_select))
+  e = y_select - yhat
+  
+  rsq_val = 1 - var(e) / var(y_select)
+  cat("R²:", rsq_val, "\n")
+  
+  results[i, rsq := rsq_val]
+  results
+}
+
+
+ggplot(results, aes(x = mtry, y = rsq)) +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  labs(
+    x = "mtry",
+    y = "R-squared"
+  ) 
+```
+
+
+Let's retrain with our mtry = 30.
+
+```{r}
+set.seed(1)
+
+mod_rf_final = YARF(X = as.data.frame(X_train), y = y_train, num_trees = 1000, seed = 1, mtry = 30, bootstrap_indices = mod_bag$bootstrap_indices
+)
+```
+
+
+Let's now see the oos error:
+
+```{r}
+y_hat_test_rf = predict(mod_rf_final, new_data = as.data.frame(X_test))
+e_test_rf = y_test - y_hat_test_rf
+
+rmse_test_rf = sqrt(mean(e_test_rf^2))
+rsq_test_rf = 1 - var(e_test_rf) / var(y_test)
+
+cat("Test RMSE:", round(rmse_test_rf, 2), "\n")
+cat("Test R²:", round(rsq_test_rf, 4), "\n")
+```
+
+
+
+# 4. Performance Results 
+
+
+Create a data table for our plots:
+
+```{r}
+performance_dt = data.table(
+  Model = rep(c("Regression Tree", "Linear Model", "Random Forest"), each = 2),
+  Type = rep(c("In-Sample", "OOS"), times = 3),
+  rmse_models = c(rmse_train_tree, rmse_test_tree,
+           rmse_train_ols, rmse_test_ols,
+           rmse_train_rf, rmse_test_rf),
+  rsq_models = c(rsq_train_tree, rsq_test_tree,
+         rsq_train_ols, rsq_test_ols,
+         rsq_train_rf, rsq_test_rf)
+)
+performance_dt[, Model := factor(Model, levels = c("Linear Model", "Regression Tree", "Random Forest"))]
+```
+
+
+A plot of the RMSE:
+
+```{r}
+ggplot(performance_dt, aes(x = Model, y = rmse_models, fill = Type)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "RMSE: In-Sample vs Out-of-Sample",
+    x = "Model",
+    y = "RMSE"
+  ) 
+```
+
+
+And a plot for R-squared:
+
+```{r}
+ggplot(performance_dt, aes(x = Model, y = rsq_models, fill = Type)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "R-Squared: In-Sample vs Out-of-Sample",
+    x = "Model",
+    y = "R-squared") 
+```
+
